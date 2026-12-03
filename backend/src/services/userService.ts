@@ -1,3 +1,4 @@
+// src/services/userService.ts
 import prisma from '../config/database.js';
 import { Prisma, User } from '@prisma/client';
 import { getLogger } from '../utils/logger.js';
@@ -32,11 +33,6 @@ export class UserService {
 
   /**
    * Apply the travel-fee change rules.
-   *
-   * @param user – the target user (must already exist in the DB)
-   * @param newFee – requested new travel fee (km rate)
-   * @param isAdminOverride – true when the caller is an admin (allows within-30-day change with a warn log)
-   * @returns the fields to be written (travelFeePerKm + travelFeeLastChangedAt) or an empty object
    */
   private static applyTravelFeeChange(
     user: UserWithExtendedFields,
@@ -127,7 +123,6 @@ export class UserService {
 
   /**
    * Legacy profile update (PUT /users/:id).
-   * Accepts snake_case fields. Used by admin or self.
    */
   static async updateUser(
     id: string,
@@ -158,28 +153,39 @@ export class UserService {
 
   /**
    * Admin: paginated list of users with filters.
+   *
+   * FIX: BUG-009 — response shape was camelCase (`fullName`,
+   * `verificationStatus`, `isActive`, `createdAt`) but the frontend
+   * `AdminUser` interface expects snake_case (matching the Prisma
+   * model and the rest of the API surface). At runtime this produced
+   * blank names + "Invalid Date" in the User Management table. Also
+   * added the missing `address`/`last_login` fields the modal needs,
+   * and computed `totalPages` for the frontend's pagination control.
    */
   static async listUsers(filters: {
     page: number;
     limit: number;
     role?: 'customer' | 'contractor' | 'admin';
-    verificationStatus?: 'pending' | 'verified' | 'rejected';
+    verificationStatus?: 'pending' | 'under_review' | 'verified' | 'rejected';
     search?: string;
   }): Promise<{
     users: Array<{
       id: string;
       email: string;
-      fullName: string;
+      full_name: string;
       role: string;
       phone: string | null;
-      verificationStatus: string;
-      isActive: boolean;
-      createdAt: Date;
+      address: string | null;
       city: string | null;
+      verification_status: 'pending' | 'under_review' | 'verified' | 'rejected';
+      is_active: boolean;
+      created_at: Date;
+      last_login: Date | null;
     }>;
     total: number;
     page: number;
     limit: number;
+    totalPages: number;
   }> {
     const log = getLogger();
     const { page, limit, role, verificationStatus, search } = filters;
@@ -207,50 +213,41 @@ export class UserService {
           full_name: true,
           role: true,
           phone: true,
+          address: true,        // FIX: BUG-009 — modal needs this
+          city: true,
           verification_status: true,
           is_active: true,
           created_at: true,
-          city: true,
+          last_login: true,     // FIX: BUG-009 — AdminUser type expects it
         },
       }),
       prisma.user.count({ where }),
     ]);
 
+    // FIX: BUG-009 — return snake_case to match frontend AdminUser.
     const users = rows.map((u) => ({
       id: u.id,
       email: u.email,
-      fullName: u.full_name,
+      full_name: u.full_name,
       role: u.role,
       phone: u.phone,
-      verificationStatus: u.verification_status,
-      isActive: u.is_active,
-      createdAt: u.created_at,
+      address: u.address ?? null,
       city: u.city ?? null,
+      verification_status: u.verification_status,
+      is_active: u.is_active,
+      created_at: u.created_at,
+      last_login: u.last_login ?? null,
     }));
 
+    // FIX: BUG-009 — frontend's ListUsersResponse expects totalPages.
+    const totalPages = Math.ceil(total / limit);
+
     log.debug('[BE1] - Admin listed users', { count: users.length, total, page, limit });
-    return { users, total, page, limit };
+    return { users, total, page, limit, totalPages };
   }
 
   /**
    * Set a user's verification status and update their VerificationRequest (if pending).
-   *
-   * This is used by admins to approve or reject a user's verification directly,
-   * as well as by future self-service flows.
-   *
-   * Behaviour:
-   *  - Updates `User.verification_status` to the requested status.
-   *  - If the user has a `VerificationRequest` in `pending` state, it is marked
-   *    with the same status and `reviewed_at` is set to now. If `adminId` is
-   *    provided, it is recorded on the request as `admin_id`.
-   *  - Runs in a single transaction so the User and VerificationRequest never
-   *    disagree.
-   *
-   * @param userId  – the target user ID
-   * @param status  – 'verified' or 'rejected'
-   * @param adminId – optional; the admin performing the action (for audit trail)
-   * @param notes   – optional; reason for the decision (only used on rejection typically)
-   * @returns the updated user (excluding password_hash), or null if not found
    */
   static async setVerificationStatus(
     userId: string,
@@ -267,13 +264,11 @@ export class UserService {
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Update the user's verification status
       const updatedUser = await tx.user.update({
         where: { id: userId },
         data: { verification_status: status },
       });
 
-      // 2. If a pending VerificationRequest exists, sync it
       const verificationRequest = await tx.verificationRequest.findUnique({
         where: { user_id: userId },
       });

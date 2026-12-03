@@ -1,8 +1,5 @@
+// src/utils/validation.ts
 import { z } from 'zod';
-
-/**
- * Zod schemas for request validation.
- */
 
 // Password: min 8 chars, at least one uppercase and one number
 const passwordSchema = z
@@ -31,26 +28,16 @@ export const refreshTokenSchema = z.object({
   refreshToken: z.string().min(1, 'Refresh token is required'),
 });
 
-/**
- * Schema for logout — token is optional (idempotent behaviour).
- */
 export const logoutSchema = z.object({
   refreshToken: z.string().optional(),
 });
 
-/**
- * Legacy profile update schema (still used by PUT /users/:id).
- */
 export const updateProfileSchema = z.object({
   full_name: z.string().optional(),
   phone: z.string().optional(),
   notification_preference: z.record(z.any()).optional(),
 });
 
-/**
- * Schema for the new PUT /users/me endpoint.
- * All fields optional (partial update).
- */
 export const updateMeSchema = z.object({
   fullName: z.string().min(1).optional(),
   phone: z.string().optional(),
@@ -66,14 +53,12 @@ export const updateMeSchema = z.object({
     .optional(),
 });
 
-// For verification submission
 export const verificationSubmitSchema = z.object({
   id_photo_url: z.string().url(),
   selfie_url: z.string().url(),
   certificate_url: z.string().url().optional(),
 });
 
-// For admin review
 export const verificationReviewSchema = z.object({
   notes: z.string().optional(),
 });
@@ -82,15 +67,6 @@ export const verificationReviewSchema = z.object({
 // JOB SCHEMAS
 // ============================================================
 
-/**
- * Base job fields, shared between create and update.
- *
- * Coordinates are optional. Job matching during development relies on
- * the manual `city` and `address` fields; the Google Distance Matrix
- * integration that will supply exact coordinates is deferred to the
- * production phase. When coordinates are eventually provided, the
- * PostGIS `location` column is populated automatically by the service.
- */
 const jobFieldsSchema = z.object({
   title: z.string().min(1, 'Title is required'),
   description: z.string().min(1, 'Description is required'),
@@ -112,15 +88,6 @@ const jobFieldsSchema = z.object({
   address: z.string().optional(),
 });
 
-/**
- * Create-job schema.
- *
- * Because coordinates are optional as a pair, `locationLat` and
- * `locationLng` must either both be present or both be absent. A
- * single coordinate is meaningless for the PostGIS point and would
- * produce a NULL geometry, so the pairing is enforced at the schema
- * layer.
- */
 export const createJobSchema = jobFieldsSchema.refine(
   (data) =>
     (data.locationLat === undefined && data.locationLng === undefined) ||
@@ -128,16 +95,8 @@ export const createJobSchema = jobFieldsSchema.refine(
   { message: 'locationLat and locationLng must be provided together' },
 );
 
-/**
- * Update-job schema.
- * All fields optional; the coordinate-pairing rule does not apply
- * because partial updates may legitimately leave one untouched.
- */
 export const updateJobSchema = jobFieldsSchema.partial();
 
-/**
- * Valid JobStatus values, matching the Prisma enum.
- */
 const jobStatusEnum = z.enum([
   'draft',
   'open',
@@ -148,9 +107,6 @@ const jobStatusEnum = z.enum([
   'cancelled',
 ]);
 
-/**
- * List-jobs query schema. `city` takes precedence over lat/lng/radius.
- */
 export const listJobsQuerySchema = z.object({
   trade: z.string().optional(),
   city: z.string().optional(),
@@ -169,11 +125,17 @@ export const listJobsQuerySchema = z.object({
 
 /**
  * Schema for admin user list query.
+ *
+ * FIX: BUG-009 — added 'under_review' to the verificationStatus
+ * filter enum. The value exists in the DB enum (added by BUG-008)
+ * but was missing here, so admins couldn't filter for it.
  */
 export const listUsersQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   limit: z.coerce.number().int().positive().max(100).default(20),
   role: z.enum(['customer', 'contractor', 'admin']).optional(),
-  verificationStatus: z.enum(['pending', 'verified', 'rejected']).optional(),
+  verificationStatus: z
+    .enum(['pending', 'under_review', 'verified', 'rejected'])
+    .optional(),
   search: z.string().optional(),
 });
